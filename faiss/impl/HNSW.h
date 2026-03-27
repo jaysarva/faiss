@@ -26,6 +26,7 @@ namespace faiss {
 // Forward declarations to avoid circular dependency.
 struct IndexHNSW;
 struct IndexHNSWFlatPanorama;
+struct IndexHNSW2DRC;
 
 /** Implementation of the Hierarchical Navigable Small World
  * datastructure.
@@ -156,6 +157,9 @@ struct HNSW {
 
     /// use Panorama progressive pruning in search
     bool is_panorama = false;
+
+    /// use 2DRC staged pruning in search
+    bool is_2drc = false;
 
     // See impl/VisitedTable.h.
     std::optional<bool> use_visited_hashset;
@@ -292,6 +296,18 @@ int search_from_candidates(
 /// This is used in `IndexHNSWFlatPanorama` to improve the search performance
 /// for higher dimensional vectors.
 int search_from_candidates_panorama(
+        const HNSW& hnsw,
+        const IndexHNSW* index,
+        DistanceComputer& qdis,
+        ResultHandler& res,
+        HNSW::MinimaxHeap& candidates,
+        VisitedTable& vt,
+        HNSWStats& stats,
+        int level,
+        int nres_in = 0,
+        const SearchParameters* params = nullptr);
+
+int search_from_candidates_2drc(
         const HNSW& hnsw,
         const IndexHNSW* index,
         DistanceComputer& qdis,

@@ -57,6 +57,7 @@ set(FAISS_SRC
   IndexFlat.cpp
   IndexFlatCodes.cpp
   IndexHNSW.cpp
+  IndexHNSW2DRC.cpp
   IndexIDMap.cpp
   IndexIVF.cpp
   IndexIVFAdditiveQuantizer.cpp
@@ -95,6 +96,7 @@ set(FAISS_SRC
   clone_index.cpp
   index_factory.cpp
   impl/AuxIndexStructures.cpp
+  impl/BeamWithBounds.cpp
   impl/VisitedTable.cpp
   impl/ClusteringInitialization.cpp
   impl/CodePacker.cpp
@@ -128,6 +130,7 @@ set(FAISS_SRC
   impl/NNDescent.cpp
   impl/Panorama.cpp
   impl/PanoramaStats.cpp
+  impl/RefinementCascade.cpp
   invlists/BlockInvertedLists.cpp
   invlists/DirectMap.cpp
   invlists/InvertedLists.cpp
@@ -177,6 +180,7 @@ set(FAISS_HEADERS
   IndexFlat.h
   IndexFlatCodes.h
   IndexHNSW.h
+  IndexHNSW2DRC.h
   IndexIDMap.h
   IndexIVF.h
   IndexIVFAdditiveQuantizer.h
@@ -219,6 +223,7 @@ set(FAISS_HEADERS
   index_io.h
   impl/AdditiveQuantizer.h
   impl/AuxIndexStructures.h
+  impl/BeamWithBounds.h
   impl/VisitedTable.h
   impl/ClusteringInitialization.h
   impl/CodePacker.h
@@ -237,6 +242,7 @@ set(FAISS_HEADERS
   impl/NSG.h
   impl/Panorama.h
   impl/PanoramaStats.h
+  impl/RefinementCascade.h
   impl/PolysemousTraining.h
   impl/ProductQuantizer-inl.h
   impl/ProductQuantizer.h

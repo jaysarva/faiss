@@ -7,11 +7,15 @@
 
 #include <faiss/impl/HNSW.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cinttypes>
 #include <cstddef>
 
 #include <faiss/IndexHNSW.h>
+#include <faiss/IndexHNSW2DRC.h>
 
+#include <faiss/impl/BeamWithBounds.h>
 #include <faiss/impl/DistanceComputer.h>
 #include <faiss/impl/IDSelector.h>
 #include <faiss/impl/ResultHandler.h>
@@ -1008,6 +1012,222 @@ int search_from_candidates_panorama(
     return nres;
 }
 
+int search_from_candidates_2drc(
+        const HNSW& hnsw,
+        const IndexHNSW* index,
+        DistanceComputer& qdis,
+        ResultHandler& res,
+        MinimaxHeap& candidates,
+        VisitedTable& vt,
+        HNSWStats& stats,
+        int level,
+        int nres_in,
+        const SearchParameters* params) {
+    const auto* twodrc_index = dynamic_cast<const IndexHNSW2DRC*>(index);
+    FAISS_THROW_IF_NOT_MSG(twodrc_index, "Index must be a IndexHNSW2DRC");
+
+    if (twodrc_index->cascade.uses_single_exact_stage()) {
+        return search_from_candidates(
+                hnsw, qdis, res, candidates, vt, stats, level, nres_in, params);
+    }
+
+    auto* flat_codes_qdis = dynamic_cast<FlatCodesDistanceComputer*>(&qdis);
+    FAISS_THROW_IF_NOT_MSG(
+            flat_codes_qdis,
+            "DistanceComputer must be a FlatCodesDistanceComputer");
+
+    bool do_dis_check;
+    int efSearch;
+    const IDSelector* sel;
+    extract_search_params(hnsw, params, do_dis_check, efSearch, sel);
+
+    BeamWithBounds beam;
+    C::T threshold = res.threshold; // tau_k, the current worst confirmed result
+    int nres = nres_in;
+    int nstage_evals = 0;
+    int nexact_evals = 0;
+    int nconfirmed_expanded = 0;
+    size_t bound_eval_count = 0;
+
+    // Anytime confidence schedule: delta_t = 6 * delta / (pi^2 * t^2). The
+    // p-series makes sum_t delta_t <= delta, so the query-level union bound
+    // remains within the user-provided search_delta budget.
+    const double kPiSquared = 9.869604401089358;
+    const double delta1 = std::max(
+            1e-30,
+            (6.0 * double(twodrc_index->search_delta)) / kPiSquared);
+    const double base_log_term = std::max(1e-12, std::log(1.0 / delta1));
+    const double confidence_log_coeff = 2.0 / base_log_term;
+    const size_t confidence_scale_table_limit = std::min<size_t>(
+            10000, std::max<size_t>(1, size_t(twodrc_index->ntotal)));
+    std::vector<float> confidence_scale_table(
+            confidence_scale_table_limit + 1, 1.0f);
+    for (size_t eval_index = 2; eval_index < confidence_scale_table.size();
+         ++eval_index) {
+        confidence_scale_table[eval_index] = float(std::sqrt(
+                std::max(
+                        1.0,
+                        1.0 + confidence_log_coeff * std::log(double(eval_index)))));
+    }
+    auto confidence_scale_for_eval = [&](size_t eval_index) -> float {
+        if (eval_index < confidence_scale_table.size()) {
+            return confidence_scale_table[eval_index];
+        }
+        return float(std::sqrt(std::max(
+                1.0,
+                1.0 + confidence_log_coeff * std::log(double(eval_index)))));
+    };
+
+    for (int i = 0; i < candidates.size(); ++i) {
+        idx_t id = candidates.ids[i];
+        float d = candidates.dis[i];
+        FAISS_ASSERT(id >= 0);
+        if (!sel || sel->is_member(id)) {
+            if (d < threshold) {
+                if (res.add_result(d, id)) {
+                    threshold = res.threshold;
+                    nres += 1;
+                }
+            }
+        }
+        vt.set(id);
+        beam.add_entry(id, d, d, 0, true, false);
+    }
+
+    const auto query_state = twodrc_index->cascade.make_query_state(flat_codes_qdis->q);
+
+    while (!beam.empty()) {
+        size_t handle = 0;
+        if (!beam.pop_next(&handle)) {
+            break;
+        }
+
+        const auto& entry = beam.get(handle);
+        threshold = res.threshold;
+
+        if (nconfirmed_expanded >= efSearch && entry.lower_bound > threshold) {
+            break;
+        }
+
+        if (entry.confirmed) {
+            if (entry.expanded) {
+                continue;
+            }
+
+            const idx_t entry_id = entry.id;
+            size_t begin, end;
+            hnsw.neighbor_range(entry_id, level, &begin, &end);
+
+            for (size_t j = begin; j < end; ++j) {
+                int v1 = hnsw.neighbors[j];
+                if (v1 < 0) {
+                    break;
+                }
+                vt.prefetch(v1);
+            }
+
+            for (size_t j = begin; j < end; ++j) {
+                int v1 = hnsw.neighbors[j];
+                if (v1 < 0) {
+                    break;
+                }
+                if (!vt.set(v1)) {
+                    continue;
+                }
+
+                const bool can_prune = !sel || sel->is_member(v1);
+                bound_eval_count += 1;
+                auto bound = twodrc_index->cascade.compute_bound(
+                        query_state,
+                        v1,
+                        0,
+                        confidence_scale_for_eval(bound_eval_count),
+                        &qdis);
+                nstage_evals++;
+
+                if (!can_prune || bound.lower <= threshold) {
+                    beam.add_entry(
+                            v1,
+                            bound.lower,
+                            bound.upper,
+                            0,
+                            false,
+                            false);
+                }
+            }
+
+            beam.get(handle).expanded = true;
+            nconfirmed_expanded += 1;
+            continue;
+        }
+
+        const bool can_prune = !sel || sel->is_member(entry.id);
+        if (can_prune && entry.lower_bound > threshold) {
+            beam.mark_pruned(handle);
+            continue;
+        }
+
+        const int next_stage = entry.stage + 1;
+        const bool next_stage_exact =
+                twodrc_index->cascade.stages[next_stage].bits == 32;
+        float confidence_scale = 1.0f;
+        if (!next_stage_exact) {
+            bound_eval_count += 1;
+            confidence_scale = confidence_scale_for_eval(bound_eval_count);
+        }
+        auto bound = twodrc_index->cascade.compute_bound(
+                query_state, entry.id, next_stage, confidence_scale, &qdis);
+
+        auto& mutable_entry = beam.get(handle);
+        mutable_entry.stage = next_stage;
+        mutable_entry.lower_bound =
+                std::max(mutable_entry.lower_bound, bound.lower);
+        mutable_entry.upper_bound =
+                std::min(mutable_entry.upper_bound, bound.upper);
+        if (mutable_entry.upper_bound < mutable_entry.lower_bound) {
+            mutable_entry.upper_bound = mutable_entry.lower_bound;
+        }
+
+        if (bound.exact) {
+            nexact_evals++;
+            mutable_entry.confirmed = true;
+            mutable_entry.expanded = false;
+            mutable_entry.lower_bound = bound.exact_distance;
+            mutable_entry.upper_bound = bound.exact_distance;
+
+            if (!sel || sel->is_member(entry.id)) {
+                if (bound.exact_distance < threshold) {
+                    if (res.add_result(bound.exact_distance, entry.id)) {
+                        threshold = res.threshold;
+                        nres += 1;
+                    }
+                }
+            }
+            beam.requeue(handle);
+            continue;
+        }
+
+        nstage_evals++;
+
+        if (!can_prune || mutable_entry.lower_bound <= threshold) {
+            beam.requeue(handle);
+        } else {
+            beam.mark_pruned(handle);
+        }
+    }
+
+    if (level == 0) {
+        stats.n1++;
+        if (beam.empty()) {
+            stats.n2++;
+        }
+        stats.ndis += nstage_evals + nexact_evals;
+        stats.nhops += nconfirmed_expanded;
+    }
+
+    return nres;
+}
+
 std::priority_queue<HNSW::Node> search_from_candidate_unbounded(
         const HNSW& hnsw,
         const Node& node,
@@ -1244,7 +1464,19 @@ HNSWStats HNSW::search(
 
         candidates.push(nearest, d_nearest);
 
-        if (!is_panorama) {
+        if (is_2drc) {
+            search_from_candidates_2drc(
+                    *this,
+                    index,
+                    qdis,
+                    res,
+                    candidates,
+                    vt,
+                    stats,
+                    0,
+                    0,
+                    params);
+        } else if (!is_panorama) {
             search_from_candidates(
                     *this, qdis, res, candidates, vt, stats, 0, 0, params);
         } else {

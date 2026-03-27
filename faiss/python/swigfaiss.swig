@@ -123,6 +123,7 @@ typedef uint64_t size_t;
 #include <faiss/IndexReplicas.h>
 #include <faiss/impl/HNSW.h>
 #include <faiss/IndexHNSW.h>
+#include <faiss/IndexHNSW2DRC.h>
 
 #include <faiss/impl/kmeans1d.h>
 
@@ -558,6 +559,8 @@ void gpu_sync_all_devices()
 %include  <faiss/IndexIVFAdditiveQuantizer.h>
 %include  <faiss/impl/HNSW.h>
 %include  <faiss/IndexHNSW.h>
+%ignore faiss::IndexHNSW2DRC::cascade;
+%include  <faiss/IndexHNSW2DRC.h>
 
 %include <faiss/impl/kmeans1d.h>
 
@@ -822,6 +825,7 @@ void gpu_sync_all_devices()
     DOWNCAST ( IndexPreTransform )
     DOWNCAST ( MultiIndexQuantizer )
     DOWNCAST ( IndexHNSWFlatPanorama )
+    DOWNCAST ( IndexHNSW2DRC )
     DOWNCAST ( IndexHNSWFlat )
     DOWNCAST ( IndexHNSWPQ )
     DOWNCAST ( IndexHNSWSQ )
